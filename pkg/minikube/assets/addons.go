@@ -419,7 +419,7 @@ var Addons = map[string]*Addon{
 			"0640"),
 	}, false, "hypershift", "RedHat", "", "https://minikube.sigs.k8s.io/docs/handbook/addons/hypershift/", map[string]string{
 		"HypershiftOperator":   "hypershift/hypershift-operator:latest",
-		"KubevirtCapiProvider": "capk/capk-manager:v0.1.10",
+		"KubevirtCapiProvider": "capk/capk-manager:v0.11.2",
 	}, map[string]string{
 		"HypershiftOperator":   "quay.io",
 		"KubevirtCapiProvider": "quay.io",

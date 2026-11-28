@@ -68,6 +68,126 @@ Once enabled, verify that the HyperShift operator pod is running in the `hypersh
 minikube kubectl -- get pods -n hypershift
 ```
 
+#### Using a Custom HyperShift Operator Image
+
+You can override the default HyperShift operator image (`quay.io/hypershift/hypershift-operator:latest`) using the `HypershiftOperator` image key with `--images` and/or `--registries`. This updates both the `operator` container and the `init-environment` init container.
+
+1. **Enable with a custom image from a registry** (pass the full `<registry>/<repo>:<tag>` or `@sha256:...` reference; minikube clears the default `quay.io` registry when `--images` is set):
+
+   ```shell
+   minikube addons enable hypershift \
+     --images="HypershiftOperator=quay.io/my-org/hypershift-operator:my-tag"
+   ```
+
+   To override only the registry (while keeping the default `hypershift/hypershift-operator:latest` image path), or to specify registry and image separately:
+
+   ```shell
+   # Override only the registry
+   minikube addons enable hypershift \
+     --registries="HypershiftOperator=my-registry.example.com"
+
+   # Override both registry and image path
+   minikube addons enable hypershift \
+     --registries="HypershiftOperator=my-registry.example.com" \
+     --images="HypershiftOperator=my-org/hypershift-operator:my-tag"
+   ```
+
+   You can also override the KubeVirt CAPI provider image in the same `--images` flag using a comma-separated list (for example, `--images="HypershiftOperator=...,KubevirtCapiProvider=..."`).
+
+2. **Switch the image when the addon is already enabled** by passing `--refresh`:
+
+   ```shell
+   minikube addons enable hypershift --refresh \
+     --images="HypershiftOperator=quay.io/my-org/hypershift-operator:my-tag"
+   ```
+
+3. **Test a locally built operator image** (because the deployment uses `imagePullPolicy: IfNotPresent`, load the image into minikube first):
+
+   ```shell
+   # Load a locally built image into minikube
+   minikube image load localhost/hypershift-operator:dev
+
+   # Enable (or refresh) the addon using the loaded image
+   minikube addons enable hypershift --refresh \
+     --images="HypershiftOperator=localhost/hypershift-operator:dev"
+   ```
+
+4. **Verify the custom image is deployed and running**:
+
+   ```shell
+   minikube kubectl -- rollout status deployment/operator -n hypershift
+   minikube kubectl -- get deployment operator -n hypershift \
+     -o jsonpath='init: {.spec.template.spec.initContainers[0].image}{"\n"}operator: {.spec.template.spec.containers[0].image}{"\n"}'
+   minikube kubectl -- get pods -n hypershift
+   ```
+
+#### End-to-End Local Development Flow (from `minikube` and `hypershift` Repositories)
+
+To test local changes to both this `minikube` repository and an `openshift/hypershift` checkout without pushing to a remote registry:
+
+1. **Build and start minikube from this repository**:
+
+   ```shell
+   # From the minikube repository root
+   make
+
+   ./out/minikube start --driver=podman --container-runtime=containerd \
+     --cpus=8 --memory=28672 --disk-size=120g
+   ./out/minikube addons enable kubevirt
+   ```
+
+2. **Build `localhost/hypershift-operator:dev` from your `openshift/hypershift` checkout**:
+
+   ```shell
+   # From the openshift/hypershift repository root
+   make build
+   podman build -f ./Dockerfile.dev -t localhost/hypershift-operator:dev .
+   # (Or with Docker: docker build -f ./Dockerfile.dev -t localhost/hypershift-operator:dev .)
+   ```
+
+3. **Load the image into minikube**:
+
+   ```shell
+   # If using Docker (or rootful Podman matching minikube):
+   ./out/minikube image load localhost/hypershift-operator:dev
+
+   # If you built with rootless Podman while minikube runs in rootful Podman,
+   # export to a tarball first so minikube can load it reliably:
+   podman save -o /tmp/hypershift-operator-dev.tar localhost/hypershift-operator:dev
+   ./out/minikube image load /tmp/hypershift-operator-dev.tar
+   ```
+
+eventually you check with
+   ```shell
+    ./out/minikube image ls --format table
+   ````
+
+4. **Enable the `hypershift` addon using the local image and verify**:
+
+   ```shell
+   ./out/minikube addons enable hypershift \
+     --images="HypershiftOperator=localhost/hypershift-operator:dev"
+
+   ./out/minikube kubectl -- rollout status deployment/operator -n hypershift
+   ./out/minikube kubectl -- get deployment operator -n hypershift \
+     -o jsonpath='init: {.spec.template.spec.initContainers[0].image}{"\n"}operator: {.spec.template.spec.containers[0].image}{"\n"}'
+   ./out/minikube kubectl -- get pods -n hypershift
+   ```
+
+5. **Iterate on operator code changes** (rebuild, reload the same tag, and restart the deployment):
+
+   ```shell
+   # In openshift/hypershift:
+   make build
+   podman build -f ./Dockerfile.dev -t localhost/hypershift-operator:dev .
+   podman save -o /tmp/hypershift-operator-dev.tar localhost/hypershift-operator:dev
+
+   # In minikube:
+   ./out/minikube image load /tmp/hypershift-operator-dev.tar
+   ./out/minikube kubectl -- rollout restart deployment/operator -n hypershift
+   ./out/minikube kubectl -- rollout status deployment/operator -n hypershift
+   ```
+
 ### Install the HyperShift CLI
 
 If you do not already have the `hypershift` CLI installed, you can extract the matching binary from the operator container image:
@@ -138,13 +258,13 @@ To provision KubeVirt worker VMs for the `HostedCluster`:
    hypershift create nodepool kubevirt \
      --cluster-name example \
      --name example-workers \
-     --node-count 1 \
+     --replicas 1 \
      --cores 2 \
      --memory 4Gi \
-     --root-volume-cache-strategy=PVC
+     --root-volume-size 16
    ```
 
-   > **Tip:** Passing `--root-volume-cache-strategy=PVC` caches the imported RHCOS disk image in a single shared PVC and clones it for additional worker VMs instead of re-importing the container image for each node.
+   > **Note:** On minikube's default `standard` (`k8s.io/minikube-hostpath`) StorageClass, omit `--root-volume-cache-strategy=PVC` (keep the default `RegistryPullNode`). Because `minikube-hostpath` uses CDI host-assisted cloning (`cloneStrategy: copy`), PVC caching streams the full expanded raw disk over HTTP per VM and is slower than letting `containerd` cache the ~1 GB RHCOS `containerDisk` image locally. Only use `--root-volume-cache-strategy=PVC` with a CSI StorageClass that supports snapshots or CSI cloning.
 
 3. Monitor the `NodePool`, KubeVirt `VirtualMachine`, and guest cluster `Node` status:
 
