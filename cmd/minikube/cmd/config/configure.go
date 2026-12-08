@@ -50,6 +50,7 @@ var negResponses = []string{"no", "n"}
 // Typed addon configs
 type addonConfig struct {
 	RegistryCreds registryCredsAddonConfig `json:"registry-creds"`
+	Hypershift    hypershiftAddonConfig    `json:"hypershift"`
 }
 
 var addonsConfigureCmd = &cobra.Command{
@@ -82,6 +83,9 @@ var addonsConfigureCmd = &cobra.Command{
 
 		case "auto-pause":
 			processAutoPauseConfig(profile, addonConfig, options)
+
+		case "hypershift":
+			processHypershiftConfig(profile, addonConfig, options)
 
 		default:
 			out.FailureT("{{.name}} has no available configuration options", out.V{"name": addon})

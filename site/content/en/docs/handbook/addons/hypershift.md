@@ -8,238 +8,144 @@ date: 2025-11-09
 ## Prerequisites
 
 - [KubeVirt addon]({{< ref "/docs/handbook/addons/kubevirt" >}}) enabled for hosting local KubeVirt guest clusters
-- `hypershift` CLI installed (can be extracted from `quay.io/hypershift/hypershift-operator:latest`)
+- `hypershift` CLI installed. If you do not have it yet, extract it from the operator image:
+
+  ```shell
+  podman create --name hs-cli quay.io/hypershift/hypershift-operator:latest
+  podman cp hs-cli:/usr/bin/hypershift ~/.local/bin/hypershift
+  podman rm hs-cli
+  chmod +x ~/.local/bin/hypershift
+  ```
 
 ### Resource Sizing
 
-- **Base footprint (minikube + KubeVirt + CDI + 1 Hosted Control Plane):** ~9–10 GB RAM and ~15 GB disk.
-- **Per KubeVirt worker node:** Add **~4.5–5 GB RAM** (4 GiB default guest VM memory + ~300–500 MiB `virt-launcher`/QEMU overhead) and **~20–30 GB disk** (32 GiB default RHCOS root volume).
+- **Base footprint (minikube + KubeVirt + CDI + 1 Hosted Control Plane):** ~9–10 GB RAM, ~15 GB disk.
+- **Per KubeVirt worker node:** +4.5–5 GB RAM (4 GiB default guest VM + QEMU overhead) and +20–30 GB disk (32 GiB default RHCOS root volume).
 
-| Setup | Recommended `--cpus` | Recommended `--memory` | Recommended `--disk-size` |
+| Setup | `--cpus` | `--memory` | `--disk-size` |
 |---|---|---|---|
 | **0 workers** (HCP only) | `4` | `10240` (10 GB) | `20g` |
-| **1 worker** (`--memory 4Gi`) | `6` – `8` | `14336` – `16384` (14–16 GB) | `50g` |
-| **2 workers** (`--memory 4Gi`) | `8`+ | `18432` – `20480` (18–20 GB) | `80g` |
-| **3 workers** (`--memory 4Gi`) | `8` – `12` | `24576` – `28672` (24–28 GB) | `120g` |
+| **1 worker** (`--memory 4Gi`) | `6`–`8` | `14336`–`16384` (14–16 GB) | `50g` |
+| **2 workers** (`--memory 4Gi`) | `8`+ | `18432`–`20480` (18–20 GB) | `80g` |
+| **3 workers** (`--memory 4Gi`) | `8`–`12` | `24576`–`28672` (24–28 GB) | `120g` |
 
-> **Tip:** On hosts with limited resources, you can reduce per-worker requirements by passing `--memory 2Gi` (or `3Gi`) and `--root-volume-size 16` to `hypershift create cluster kubevirt` or `hypershift create nodepool kubevirt`.
+> **Tip:** On constrained hosts, reduce per-worker requirements with `--memory 2Gi` (or `3Gi`) and `--root-volume-size 16`.
 
-### Enable HyperShift on minikube
+## Enable HyperShift on minikube
 
-Start minikube with sufficient resources and enable the `kubevirt` and `hypershift` addons. If you plan to scale up to **3 worker nodes** later, allocate the memory and disk upfront when creating the minikube cluster (even though you will initially create the `HostedCluster` with `--node-pool-replicas 0`):
-
-```shell
-# Sized for 1 worker node:
-minikube start --cpus=8 --memory=16384 --disk-size=50g
-
-# Or sized upfront to support up to 3 worker nodes:
-minikube start --cpus=8 --memory=28672 --disk-size=120g
-
-minikube addons enable kubevirt
-minikube addons enable hypershift --images="HypershiftOperator=quay.io/hypershift/hypershift-operator:latest"
-```
-
-#### Using the `docker` or `podman` Driver (Faster Worker VM Performance)
-
-With `--driver=kvm2`, KubeVirt worker VMs run inside nested virtualization (`Host KVM` → `minikube VM` → `KubeVirt worker VM`). On Linux, you can eliminate the outer VM layer by using the `docker` or `podman` driver (`--driver=docker` or `--driver=podman`), which runs minikube in a privileged container with direct access to the host's `/dev/kvm`, `/dev/vhost-net`, and `/dev/net/tun`:
+On Linux, use `--driver=podman` (rootful) or `--driver=docker` instead of `kvm2` to avoid nested virtualization and give KubeVirt direct access to `/dev/kvm`. Allocate memory and disk upfront for the maximum number of workers you plan to run:
 
 ```shell
-# Using Docker (sized for up to 3 worker nodes)
-minikube start --driver=docker --cpus=8 --memory=28672 --disk-size=120g
-minikube addons enable kubevirt
-minikube addons enable hypershift --images="HypershiftOperator=quay.io/hypershift/hypershift-operator:latest"
+# Rootful Podman (sized for 1 worker; use --memory=28672 --disk-size=120g for up to 3 workers)
+minikube start --driver=podman --container-runtime=containerd --cpus=8 --memory=16384 --disk-size=50g
 
-# Using Podman in rootful mode (sized for up to 3 worker nodes)
-minikube start --driver=podman --container-runtime=containerd --cpus=8 --memory=28672 --disk-size=120g
+# Or with Docker:
+# minikube start --driver=docker --cpus=8 --memory=16384 --disk-size=50g
+
 minikube addons enable kubevirt
-minikube addons enable hypershift --images="HypershiftOperator=quay.io/hypershift/hypershift-operator:latest"
+minikube addons enable hypershift
 ```
 
-> **Note for Podman:**
-> - Keep Podman in **rootful** mode (minikube's default, which invokes `sudo podman`) and do **not** set `rootless=true`. KubeVirt's `virt-handler` and `virt-launcher` pods require real root privileges on `/dev/kvm`, `/dev/net/tun`, and device cgroups, which fail inside a rootless Podman user namespace.
-> - Unlike Docker, Podman defaults to a 2,048 process limit per container (`pids_limit = 2048` in `containers.conf`), which can be exhausted when running KubeVirt, CDI, a Hosted Control Plane, and worker VMs inside the minikube container (`fork/exec ...: resource temporarily unavailable`). If your minikube binary does not already pass `--pids-limit=-1`, remove the limit on the host cgroup for the running minikube container with:
->   ```shell
->   echo max | sudo tee /sys/fs/cgroup/libpod_parent/libpod-*/pids.max
->   ```
-
-Once enabled, verify that the HyperShift operator pod is running in the `hypershift` namespace:
+Verify the operator pod is running:
 
 ```shell
 minikube kubectl -- get pods -n hypershift
 ```
 
-#### Using a Custom HyperShift Operator Image
+> **Linux host notes (`docker` / `podman` drivers):**
+> - **Rootful Podman only:** Do not set `rootless=true`. KubeVirt's `virt-handler` and `virt-launcher` require real root access to `/dev/kvm`, `/dev/net/tun`, and device cgroups.
+> - **Podman PIDs limit:** Podman defaults to `pids_limit = 2048`, which can be exhausted by KubeVirt + HCP + worker VMs (`resource temporarily unavailable`). If your minikube build does not pass `--pids-limit=-1`, raise it on the host cgroup:
+>   ```shell
+>   echo max | sudo tee /sys/fs/cgroup/libpod_parent/libpod-*/pids.max
+>   ```
+> - **Host `inotify` limits:** Containers share the host kernel's `fs.inotify.max_user_instances` (default `128` on Fedora/RHEL), which can cause `Too many open files` errors. Increase it persistently:
+>   ```shell
+>   cat <<'EOF' | sudo tee /etc/sysctl.d/99-minikube-inotify.conf
+>   fs.inotify.max_user_instances = 1024
+>   fs.inotify.max_user_watches = 524288
+>   EOF
+>   sudo sysctl --system
+>   ```
 
-You can override the default HyperShift operator image (`quay.io/hypershift/hypershift-operator:latest`) using the `HypershiftOperator` image key with `--images` and/or `--registries`. This updates both the `operator` container and the `init-environment` init container.
+## Enable Ingress, MetalLB, and Wildcard DNS
 
-1. **Enable with a custom image from a registry** (pass the full `<registry>/<repo>:<tag>` or `@sha256:...` reference; minikube clears the default `quay.io` registry when `--images` is set):
+By default, HyperShift KubeVirt uses `--service-publishing-strategy Ingress` (`LoadBalancer` for `kube-apiserver`, and OpenShift `Route`s with TLS passthrough + wildcard DNS for `oauth`, `konnectivity`, `ignition`, and `*.apps`).
 
-   ```shell
-   minikube addons enable hypershift \
-     --images="HypershiftOperator=quay.io/my-org/hypershift-operator:my-tag"
-   ```
-
-   To override only the registry (while keeping the default `hypershift/hypershift-operator:latest` image path), or to specify registry and image separately:
-
-   ```shell
-   # Override only the registry
-   minikube addons enable hypershift \
-     --registries="HypershiftOperator=my-registry.example.com"
-
-   # Override both registry and image path
-   minikube addons enable hypershift \
-     --registries="HypershiftOperator=my-registry.example.com" \
-     --images="HypershiftOperator=my-org/hypershift-operator:my-tag"
-   ```
-
-   You can also override the KubeVirt CAPI provider image in the same `--images` flag using a comma-separated list (for example, `--images="HypershiftOperator=...,KubevirtCapiProvider=..."`).
-
-2. **Switch the image when the addon is already enabled** by passing `--refresh`:
-
-   ```shell
-   minikube addons enable hypershift --refresh \
-     --images="HypershiftOperator=quay.io/my-org/hypershift-operator:my-tag"
-   ```
-
-3. **Test a locally built operator image** (because the deployment uses `imagePullPolicy: IfNotPresent`, load the image into minikube first):
-
-   ```shell
-   # Load a locally built image into minikube
-   minikube image load localhost/hypershift-operator:dev
-
-   # Enable (or refresh) the addon using the loaded image
-   minikube addons enable hypershift --refresh \
-     --images="HypershiftOperator=localhost/hypershift-operator:dev"
-   ```
-
-4. **Verify the custom image is deployed and running**:
-
-   ```shell
-   minikube kubectl -- rollout status deployment/operator -n hypershift
-   minikube kubectl -- get deployment operator -n hypershift \
-     -o jsonpath='init: {.spec.template.spec.initContainers[0].image}{"\n"}operator: {.spec.template.spec.containers[0].image}{"\n"}'
-   minikube kubectl -- get pods -n hypershift
-   ```
-
-#### End-to-End Local Development Flow (from `minikube` and `hypershift` Repositories)
-
-To test local changes to both this `minikube` repository and an `openshift/hypershift` checkout without pushing to a remote registry:
-
-1. **Build and start minikube from this repository**:
-
-   ```shell
-   # From the minikube repository root
-   make
-
-   ./out/minikube start --driver=podman --container-runtime=containerd \
-     --cpus=8 --memory=28672 --disk-size=120g
-   ./out/minikube addons enable kubevirt
-   ```
-
-2. **Build `localhost/hypershift-operator:dev` from your `openshift/hypershift` checkout**:
-
-   ```shell
-   # From the openshift/hypershift repository root
-   make build
-   podman build -f ./Dockerfile.dev -t localhost/hypershift-operator:dev .
-   # (Or with Docker: docker build -f ./Dockerfile.dev -t localhost/hypershift-operator:dev .)
-   ```
-
-3. **Load the image into minikube**:
-
-   ```shell
-   # If using Docker (or rootful Podman matching minikube):
-   ./out/minikube image load localhost/hypershift-operator:dev
-
-   # If you built with rootless Podman while minikube runs in rootful Podman,
-   # export to a tarball first so minikube can load it reliably:
-   podman save -o /tmp/hypershift-operator-dev.tar localhost/hypershift-operator:dev
-   ./out/minikube image load /tmp/hypershift-operator-dev.tar
-   ```
-
-eventually you check with
-   ```shell
-    ./out/minikube image ls --format table
-   ````
-
-4. **Enable the `hypershift` addon using the local image and verify**:
-
-   ```shell
-   ./out/minikube addons enable hypershift \
-     --images="HypershiftOperator=localhost/hypershift-operator:dev"
-
-   ./out/minikube kubectl -- rollout status deployment/operator -n hypershift
-   ./out/minikube kubectl -- get deployment operator -n hypershift \
-     -o jsonpath='init: {.spec.template.spec.initContainers[0].image}{"\n"}operator: {.spec.template.spec.containers[0].image}{"\n"}'
-   ./out/minikube kubectl -- get pods -n hypershift
-   ```
-
-5. **Iterate on operator code changes** (rebuild, reload the same tag, and restart the deployment):
-
-   ```shell
-   # In openshift/hypershift:
-   make build
-   podman build -f ./Dockerfile.dev -t localhost/hypershift-operator:dev .
-   podman save -o /tmp/hypershift-operator-dev.tar localhost/hypershift-operator:dev
-
-   # In minikube:
-   ./out/minikube image load /tmp/hypershift-operator-dev.tar
-   ./out/minikube kubectl -- rollout restart deployment/operator -n hypershift
-   ./out/minikube kubectl -- rollout status deployment/operator -n hypershift
-   ```
-
-### Install the HyperShift CLI
-
-If you do not already have the `hypershift` CLI installed, you can extract the matching binary from the operator container image:
+Configure MetalLB and deploy an OpenShift HAProxy Router inside minikube:
 
 ```shell
-podman create --name hs-cli quay.io/hypershift/hypershift-operator:latest
-podman cp hs-cli:/usr/bin/hypershift ~/.local/bin/hypershift
-podman rm hs-cli
-chmod +x ~/.local/bin/hypershift
+./deploy/addons/hypershift/dev-cluster.sh setup-ingress
 ```
 
-### Create a Hosted Control Plane (HCP)
+This idempotently:
+1. Enables minikube's `metallb` addon with an IPv4 pool derived from `minikube ip` (`<subnet>.200-<subnet>.250`, overridable via `--lb-range`).
+2. Deploys `openshift-ingress/router-default` behind a `LoadBalancer` Service with wildcard routes and canonical hostname `router-default.apps.<router-ip>.nip.io`.
+3. Runs a `route-host-admitter` sidecar so HyperShift's `BaseDomainPassthrough` (`--base-domain ""`) works on vanilla Kubernetes.
 
-1. Prepare a pull secret file (or a dummy secret when testing public images):
+> **Note (`nip.io` wildcard DNS):** `*.apps.<router-ip>.nip.io` resolves to `<router-ip>` without `/etc/hosts` or a local DNS server, but requires internet DNS and can be blocked by routers with DNS rebinding protection. Pass `--domain <custom-domain>` (e.g., `sslip.io` or a local DNS domain) to override it.
+
+## Create a Hosted Control Plane
+
+1. Create a pull secret (or a dummy secret when testing public images):
 
    ```shell
    echo '{"auths":{"fake":{"auth":"aWQ6cGFzcwo="}}}' > pull-secret.json
    ```
 
-2. Create a KubeVirt `HostedCluster` with `--node-pool-replicas 0` (so the Hosted Control Plane is deployed and verified first before provisioning worker VMs), `--base-domain`, `--service-publishing-strategy NodePort`, and the `baseline` PodSecurity override annotation:
+2. Create a KubeVirt `HostedCluster` with `--node-pool-replicas 0` to verify the control plane before adding worker VMs:
 
    ```shell
+   ROUTER_IP=$(minikube kubectl -- get svc router-default -n openshift-ingress \
+     -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+
    hypershift create cluster kubevirt \
      --name example \
      --node-pool-replicas 0 \
-     --base-domain example.com \
-     --service-publishing-strategy NodePort \
+     --base-domain "apps.${ROUTER_IP}.nip.io" \
+     --service-publishing-strategy Ingress \
      --annotations hypershift.openshift.io/pod-security-admission-label-override=baseline \
-     --pull-secret ../pull-secret.json \
-     --release-image quay.io/openshift-release-dev/ocp-release:4.22.1-x86_64 \
+     --pull-secret pull-secret.json \
+     --release-image quay.io/openshift-release-dev/ocp-release:5.0.3-x86_64 \
      --generate-ssh
    ```
 
-3. Monitor the `HostedCluster` and its control plane pods in the `clusters-example` namespace until `AVAILABLE` is `True`:
+   > **Note:** If you skipped MetalLB and the OpenShift Router, pass `--service-publishing-strategy NodePort --base-domain example.com` instead.
+
+3. Monitor the `HostedCluster` until `AVAILABLE` is `True` (and `STAGE` reaches `InstallationComplete` once workers are added):
 
    ```shell
-   minikube kubectl -- get hostedclusters -n clusters -w
+   minikube kubectl -- get hostedcluster example -n clusters -w \
+     -o custom-columns='NAME:.metadata.name,STAGE:.status.installation.stage,AVAILABLE:.status.conditions[?(@.type=="Available")].status,CV_MSG:.status.conditions[?(@.type=="ClusterVersionProgressing")].message'
+
    minikube kubectl -- get pods -n clusters-example
    ```
 
-4. Generate the `kubeconfig` for the `example` Hosted Control Plane and query its API server:
+   `status.installation.stage` progresses through `Initializing` → `InfrastructureReady` → `ControlPlaneProvisioning` → `APIServerAvailable` → `WorkerAvailable` → `WaitingForOperators` → `InstallationComplete`.
+
+4. Generate the guest `kubeconfig` and query its API server:
 
    ```shell
    hypershift create kubeconfig --name example --namespace clusters > example.kubeconfig
    minikube kubectl -- --kubeconfig=example.kubeconfig --cluster=cluster get namespaces
    ```
 
-### Provision Worker Nodes with a NodePool
+### Fast Local Dev Cluster
 
-To provision KubeVirt worker VMs for the `HostedCluster`:
+For faster end-to-end local dev clusters (requires CDI installed below), use the helper script:
 
-1. Install the Containerized Data Importer (CDI) on the management cluster and wait for it to become available (up to 7 minutes) so KubeVirt can import the node root disk `DataVolume`:
+```shell
+# Default: MetalLB + OpenShift Router + nip.io (auto-runs setup-ingress if needed)
+./deploy/addons/hypershift/dev-cluster.sh create
+
+# Legacy NodePort mode (no MetalLB/Router; also disables Console and Ingress)
+./deploy/addons/hypershift/dev-cluster.sh create --nodeport
+```
+
+This provisions **1 × `8Gi` / `4 vCPU`** worker with `--root-volume-size 16`, omits `--root-volume-cache-strategy=PVC`, disables optional capabilities (`ImageRegistry,openshift-samples,Insights,NodeTuning`), and automatically attaches a local `quay.io` mirror if configured via `./deploy/addons/hypershift/setup-registry-mirror.sh`.
+
+## Provision Worker Nodes
+
+1. Install the Containerized Data Importer (CDI) so KubeVirt can import worker root disk `DataVolume`s:
 
    ```shell
    export CDI_VERSION=v1.61.0
@@ -248,13 +154,13 @@ To provision KubeVirt worker VMs for the `HostedCluster`:
    minikube kubectl -- wait --for=condition=Available cdi/cdi -n cdi --timeout=7m
    ```
 
-2. Scale the default `NodePool` created with the cluster (for example to `1` or up to `3` worker nodes) or create a new `NodePool`:
+2. Scale the default `NodePool` or create a new one:
 
    ```shell
-   # Scale the existing NodePool to 1 worker node (or up to 3)
+   # Scale the existing NodePool
    minikube kubectl -- scale nodepool example -n clusters --replicas=1
 
-   # Or create an additional NodePool using the hypershift CLI
+   # Or create an additional NodePool
    hypershift create nodepool kubevirt \
      --cluster-name example \
      --name example-workers \
@@ -264,53 +170,132 @@ To provision KubeVirt worker VMs for the `HostedCluster`:
      --root-volume-size 16
    ```
 
-   > **Note:** On minikube's default `standard` (`k8s.io/minikube-hostpath`) StorageClass, omit `--root-volume-cache-strategy=PVC` (keep the default `RegistryPullNode`). Because `minikube-hostpath` uses CDI host-assisted cloning (`cloneStrategy: copy`), PVC caching streams the full expanded raw disk over HTTP per VM and is slower than letting `containerd` cache the ~1 GB RHCOS `containerDisk` image locally. Only use `--root-volume-cache-strategy=PVC` with a CSI StorageClass that supports snapshots or CSI cloning.
+   > **Note:** On minikube's default `standard` (`k8s.io/minikube-hostpath`) StorageClass, omit `--root-volume-cache-strategy=PVC`. Host-assisted PVC cloning streams the full expanded raw disk over HTTP per VM and is slower than the default `RegistryPullNode` strategy, which reuses minikube's `containerd` cache.
+   >
+   > **Tip:** Run `./deploy/addons/hypershift/dev-cluster.sh add-nodepool --cluster-name example --name example-workers` to create a NodePool with the dev defaults (`1 × 8Gi / 4 vCPU`, `--root-volume-size 16`).
 
-3. Monitor the `NodePool`, KubeVirt `VirtualMachine`, and guest cluster `Node` status:
+3. Monitor the `NodePool`, KubeVirt `VirtualMachine`, and guest cluster status:
 
    ```shell
    minikube kubectl -- get nodepools -n clusters
    minikube kubectl -- get vm -n clusters-example
-   minikube kubectl -- --kubeconfig=example.kubeconfig --cluster=cluster get nodes
+   minikube kubectl -- --kubeconfig=example.kubeconfig --cluster=cluster get nodes,clusterversion,co
    ```
 
-### Deprovision Worker Nodes and the Hosted Control Plane
+## Customizing and Developing the Operator
 
-1. **Scale down or delete a `NodePool`** to deprovision its KubeVirt worker VMs:
+### Custom Operator Image
+
+Override the default operator image (`quay.io/hypershift/hypershift-operator:latest`) via `--images` / `--registries` (updates both the `operator` and `init-environment` containers) or via `minikube addons configure hypershift`:
+
+```shell
+# Override full image reference (add --refresh if the addon is already enabled)
+minikube addons enable hypershift --refresh \
+  --images="HypershiftOperator=quay.io/my-org/hypershift-operator:my-tag"
+
+# Override only the registry (keeps hypershift/hypershift-operator:latest)
+minikube addons enable hypershift --refresh \
+  --registries="HypershiftOperator=my-registry.example.com"
+
+# Or configure persistently (interactive or via JSON file)
+minikube addons configure hypershift
+# minikube addons configure hypershift -f hypershift-addon.json
+```
+
+You can also override the KubeVirt CAPI provider image with `KubevirtCapiProvider=...` in `--images`, or set `"operator-image"` and `"capk-image"` under `"addons.hypershift"` in a JSON config file.
+
+Verify the active image:
+
+```shell
+minikube kubectl -- rollout status deployment/operator -n hypershift
+minikube kubectl -- get deployment operator -n hypershift \
+  -o jsonpath='init: {.spec.template.spec.initContainers[0].image}{"\n"}operator: {.spec.template.spec.containers[0].image}{"\n"}'
+```
+
+### Local Operator Development Loop
+
+To test local `openshift/hypershift` changes without pushing to a remote registry (substitute `./out/minikube` if testing a local minikube build):
+
+```shell
+# 1. Build from your openshift/hypershift checkout
+make build
+podman build -f ./Dockerfile.dev -t localhost/hypershift-operator:dev .
+
+# 2. Load into minikube (export to a tarball first if building with rootless Podman)
+podman save -o /tmp/hypershift-operator-dev.tar localhost/hypershift-operator:dev
+minikube image load /tmp/hypershift-operator-dev.tar
+
+# 3. Enable/refresh the addon (first time) or restart the deployment (subsequent iterations)
+minikube addons enable hypershift --refresh \
+  --images="HypershiftOperator=localhost/hypershift-operator:dev"
+# On subsequent rebuilds of the same tag:
+# minikube kubectl -- rollout restart deployment/operator -n hypershift
+```
+
+> **Tip:** Run `./deploy/addons/hypershift/dev-cluster.sh reload-operator --hypershift-dir /path/to/hypershift` to execute this rebuild-and-reload loop in one command.
+
+## Running HyperShift KubeVirt E2E Tests
+
+With minikube running (recommended `--cpus=8 --memory=28672 --disk-size=120g`) and `kubevirt`, `hypershift`, CDI, and `setup-ingress` enabled (plus optionally `./deploy/addons/hypershift/setup-registry-mirror.sh --pull-secret pull-secret.json`), build and run a targeted KubeVirt e2e test from your `openshift/hypershift` checkout:
+
+```shell
+make e2e
+
+./bin/test-e2e \
+  -test.v \
+  -test.timeout=45m \
+  -test.run='^TestCreateCluster$' \
+  --e2e.platform=KubeVirt \
+  --e2e.pull-secret-file=/path/to/pull-secret.json \
+  --e2e.latest-release-image=quay.io/openshift-release-dev/ocp-release:5.0.3-x86_64 \
+  --e2e.node-pool-replicas=1 \
+  --e2e.kubevirt-node-memory=8Gi \
+  --e2e.kubevirt-node-cores=4 \
+  --e2e.kubevirt-root-volume-size=16 \
+  --e2e.kubevirt-root-volume-volume-mode=Filesystem
+```
+
+> **Note:** `--e2e.kubevirt-root-volume-volume-mode=Filesystem` is required on minikube's default `minikube-hostpath` StorageClass (the e2e default is `Block`). Run one test at a time to stay within local resource limits.
+
+| Category | Status on minikube | Notes |
+|---|---|---|
+| `TestCreateCluster` | Supported | Requires `setup-ingress` and `Filesystem` volume mode |
+| `TestNodePool` | Partially supported | Run specific subtests via `-test.run='^TestNodePool/Main/...'` |
+| `RWX` / `Block` / CSI snapshot tests (live migration, PVC cache) | Not supported | Requires a CSI StorageClass with `RWX`/snapshot support |
+| Full parallel e2e suite | Not recommended | Typically exceeds single-node local RAM/CPU |
+
+## Teardown and Cleanup
+
+1. **Scale down or delete a `NodePool`** and **destroy the `HostedCluster`**:
 
    ```shell
-   # Scale the NodePool down to 0 worker nodes
    minikube kubectl -- scale nodepool example -n clusters --replicas=0
-
-   # Or delete an additional NodePool
-   minikube kubectl -- delete nodepool example-workers -n clusters
-   ```
-
-2. **Destroy the `HostedCluster`** and its control plane namespace (`clusters-example`):
-
-   ```shell
    hypershift destroy cluster kubevirt --name example --namespace clusters
    ```
 
-   Alternatively, you can delete the `NodePool` and `HostedCluster` resources directly via `kubectl`:
+2. **Fast teardown for disposable dev clusters** (~2 min faster; force-deletes control plane pods and wipes `hostPath` data so reusing the same cluster name does not mount stale etcd data):
 
    ```shell
-   minikube kubectl -- delete nodepool example -n clusters
-   minikube kubectl -- delete hostedcluster example -n clusters
+   ./deploy/addons/hypershift/dev-cluster.sh teardown --name example
    ```
 
-### Disable HyperShift
+   Or manually:
 
-To disable the `hypershift` and `kubevirt` addons (or delete the minikube cluster completely), run:
+   ```shell
+   minikube kubectl -- delete nodepool,hostedcluster example -n clusters --wait=false
+   minikube kubectl -- delete pod --all -n clusters-example --grace-period=0 --force
+   minikube kubectl -- wait --for=delete ns/clusters-example --timeout=90s
+   minikube ssh -- sudo rm -rf /tmp/hostpath-provisioner/clusters-example
+   ```
 
-```shell
-minikube addons disable hypershift
-minikube addons disable kubevirt
+3. **Disable the addons** (or remove the minikube cluster):
 
-# Or remove the entire minikube cluster:
-minikube delete
-```
+   ```shell
+   minikube addons disable hypershift
+   minikube addons disable kubevirt
+   # Or: minikube delete
+   ```
 
-### More Information
+## More Information
 
 See the official [HyperShift documentation](https://hypershift-docs.netlify.app/) for more details on creating and managing `HostedCluster` resources.

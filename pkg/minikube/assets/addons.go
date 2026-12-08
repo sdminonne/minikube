@@ -417,7 +417,7 @@ var Addons = map[string]*Addon{
 			vmpath.GuestAddonsDir,
 			"hypershift_operator.yaml",
 			"0640"),
-	}, false, "hypershift", "RedHat", "", "https://minikube.sigs.k8s.io/docs/handbook/addons/hypershift/", map[string]string{
+	}, false, "hypershift", "3rd party (RedHat)", "", "https://minikube.sigs.k8s.io/docs/handbook/addons/hypershift/", map[string]string{
 		"HypershiftOperator":   "hypershift/hypershift-operator:latest",
 		"KubevirtCapiProvider": "capk/capk-manager:v0.11.2",
 	}, map[string]string{
